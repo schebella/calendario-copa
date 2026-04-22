@@ -1,0 +1,163 @@
+from datetime import datetime, timezone
+
+from app.models.fixture_models import FixtureScore, FixtureVenue, NormalizedFixture, Participant
+from app.repositories.event_mapping_repository import EventMappingRepository
+from app.services.sync_service import SyncService
+
+
+class FakeApiClient:
+    def __init__(self, fixtures):
+        self.fixtures = fixtures
+
+    def fetch_world_cup_fixtures(self):
+        return self.fixtures
+
+
+class FakeGoogleClient:
+    def __init__(self, existing_events=None):
+        self.existing_events = existing_events or []
+        self.created = []
+        self.updated = []
+
+    def ensure_calendar(self, calendar_id="", calendar_name=""):
+        return calendar_id or calendar_name or "calendar-1"
+
+    def list_relevant_events(self, calendar_id):
+        return self.existing_events
+
+    def create_event(self, calendar_id, event_body):
+        self.created.append(event_body)
+        return event_body
+
+    def update_event(self, calendar_id, event_id, event_body):
+        self.updated.append((event_id, event_body))
+        return event_body
+
+
+class FakeSettings:
+    default_timezone = "America/Sao_Paulo"
+    event_duration_minutes = 120
+    google_event_color_id = "8"
+    google_brazil_event_color_id = "5"
+    google_calendar_id = "calendar-all"
+    google_calendar_name = "Copa do Mundo 2026"
+    google_brazil_calendar_id = "calendar-brasil"
+    google_brazil_calendar_name = "Brasil na Copa do Mundo 2026"
+    brazil_team_name = "Brasil"
+
+
+def _raw_fixture():
+    return {
+        "area": {"name": "World"},
+        "competition": {"name": "FIFA World Cup", "code": "WC"},
+        "id": 123,
+        "utcDate": "2026-06-11T18:00:00Z",
+        "status": "TIMED",
+        "stage": "GROUP_STAGE",
+        "group": "GROUP_A",
+        "venue": "Estadio Azteca",
+        "homeTeam": {
+            "name": "Brazil",
+            "shortName": "Brasil",
+            "tla": "BRA",
+        },
+        "awayTeam": {
+            "name": "France",
+            "shortName": "France",
+            "tla": "FRA",
+        },
+        "score": {"fullTime": {"home": None, "away": None}},
+    }
+
+
+def test_sync_creates_when_event_does_not_exist():
+    google_client = FakeGoogleClient()
+    service = SyncService(FakeSettings(), FakeApiClient([_raw_fixture()]), google_client, EventMappingRepository())
+    result = service.sync()
+    assert result.events_created == 2
+    assert result.events_updated == 0
+    assert result.events_skipped == 0
+    assert google_client.created[0]["colorId"] == "8"
+    assert google_client.created[1]["colorId"] == "5"
+
+
+def test_sync_skips_when_signature_matches():
+    service = SyncService(FakeSettings(), FakeApiClient([_raw_fixture()]), FakeGoogleClient(), EventMappingRepository())
+    normalized = service.normalize_fixture(_raw_fixture())
+    event_body = service._build_event_body(normalized, normalized.signature())
+    existing_event = {
+        "id": "evt-1",
+        "extendedProperties": {
+            "private": {"fixture_id": "123", "signature": normalized.signature()}
+        },
+        "colorId": "8",
+        "summary": event_body["summary"],
+        "description": event_body["description"],
+        "location": event_body["location"],
+    }
+    google_client = FakeGoogleClient(existing_events=[existing_event])
+    service = SyncService(FakeSettings(), FakeApiClient([_raw_fixture()]), google_client, EventMappingRepository())
+    result = service.sync()
+    assert result.events_created == 0
+    assert result.events_updated == 1
+    assert result.events_skipped == 1
+
+
+def test_sync_updates_when_signature_changes():
+    existing_event = {
+        "id": "evt-1",
+        "extendedProperties": {"private": {"fixture_id": "123", "signature": "stale-signature"}},
+    }
+    google_client = FakeGoogleClient(existing_events=[existing_event])
+    service = SyncService(
+        FakeSettings(),
+        FakeApiClient([_raw_fixture()]),
+        google_client,
+        EventMappingRepository(),
+    )
+    result = service.sync()
+    assert result.events_created == 0
+    assert result.events_updated == 2
+    assert result.events_skipped == 0
+
+
+def test_normalize_fixture_parses_basic_fields():
+    service = SyncService(FakeSettings(), FakeApiClient([]), FakeGoogleClient(), EventMappingRepository())
+    fixture = service.normalize_fixture(_raw_fixture())
+    assert fixture.fixture_id == "123"
+    assert fixture.status == "scheduled"
+    assert fixture.home.name == "Brasil"
+    assert fixture.home.flag == "🇧🇷"
+    assert fixture.away.name == "França"
+    assert fixture.away.flag == "🇫🇷"
+    assert fixture.kickoff_utc == datetime(2026, 6, 11, 18, 0, tzinfo=timezone.utc)
+    assert fixture.round_name == "Fase de Grupos - Grupo A"
+
+
+def test_build_location_omits_world():
+    service = SyncService(FakeSettings(), FakeApiClient([]), FakeGoogleClient(), EventMappingRepository())
+    fixture = service.normalize_fixture(_raw_fixture())
+    world_fixture = NormalizedFixture(**{**fixture.__dict__, "venue": FixtureVenue(stadium="", city="", country="World")})
+    assert service._build_location(world_fixture) == ""
+
+
+def test_brazil_calendar_ignores_undefined_knockout_fixture():
+    fixture = _raw_fixture()
+    fixture["homeTeam"] = {"name": "To Be Determined", "shortName": "A definir", "tla": None}
+    fixture["awayTeam"] = {"name": "Argentina", "shortName": "Argentina", "tla": "ARG"}
+    fixture["stage"] = "LAST_16"
+    fixture["group"] = None
+    google_client = FakeGoogleClient()
+    service = SyncService(FakeSettings(), FakeApiClient([fixture]), google_client, EventMappingRepository())
+    result = service.sync()
+    assert result.events_created == 1
+    assert len(google_client.created) == 1
+
+
+def test_brazil_calendar_accepts_brazil_name_from_api():
+    fixture = _raw_fixture()
+    fixture["homeTeam"] = {"name": "Brazil", "shortName": "Brazil", "tla": "BRA"}
+    google_client = FakeGoogleClient()
+    service = SyncService(FakeSettings(), FakeApiClient([fixture]), google_client, EventMappingRepository())
+    result = service.sync()
+    assert result.events_created == 2

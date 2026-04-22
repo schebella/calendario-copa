@@ -1,0 +1,48 @@
+# Python
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE & Editor
+.cursor/
+.agent/
+.agents/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment & Config
+.env
+.env.local
+.env.*.local
+
+# GCP & Cloud
+.gcloud/
+credenciais.json
+google-credentials.json
+service-account.json
+
+# Project specific
+prompt_codex_world_cup_calendar.md
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Cache
+.cache/
+*.cache
