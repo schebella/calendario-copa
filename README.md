@@ -29,7 +29,6 @@ Se você quer acompanhar todos os jogos da Copa 2026 diretamente no seu Google C
 
 ## 📧 Contato
 
-[Adicionar informação de contato aqui]
 matheus.schebella@gmail.com
 
 
