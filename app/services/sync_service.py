@@ -59,7 +59,13 @@ class SyncService:
         self.mapping_repository = mapping_repository
 
     def sync(self) -> SyncResult:
-        fixtures = self.api_client.fetch_world_cup_fixtures()
+        fetch_errors: list[str] = []
+        try:
+            fixtures = self.api_client.fetch_world_cup_fixtures()
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("Fixture fetch failed")
+            fixtures = []
+            fetch_errors.append(f"football-data fixtures: {exc}")
         main_result = self._sync_calendar(
             fixtures=fixtures,
             calendar_id=self.settings.google_calendar_id,
@@ -81,7 +87,7 @@ class SyncService:
             events_created=main_result.events_created + brazil_result.events_created,
             events_updated=main_result.events_updated + brazil_result.events_updated,
             events_skipped=main_result.events_skipped + brazil_result.events_skipped,
-            errors=main_result.errors + brazil_result.errors,
+            errors=fetch_errors + main_result.errors + brazil_result.errors,
             target="combined",
         )
 

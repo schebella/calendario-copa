@@ -14,6 +14,11 @@ class FakeApiClient:
         return self.fixtures
 
 
+class FailingApiClient:
+    def fetch_world_cup_fixtures(self):
+        raise RuntimeError("football-data down")
+
+
 class FakeGoogleClient:
     def __init__(self, existing_events=None):
         self.existing_events = existing_events or []
@@ -81,6 +86,21 @@ def test_sync_creates_when_event_does_not_exist():
     assert google_client.created[0]["colorId"] == "8"
     assert google_client.created[1]["colorId"] == "5"
     assert google_client.created[2]["summary"] == "Possível Brasil: 16 Avos (Brasil em 1º do grupo)"
+
+
+def test_sync_creates_brazil_projection_fixtures_when_api_fetch_fails():
+    google_client = FakeGoogleClient()
+    service = SyncService(FakeSettings(), FailingApiClient(), google_client, EventMappingRepository())
+
+    result = service.sync()
+
+    assert result.fixtures_read == 0
+    assert result.events_created == 9
+    assert result.events_updated == 0
+    assert result.events_skipped == 0
+    assert result.errors == ["football-data fixtures: football-data down"]
+    assert len(google_client.created) == 9
+    assert all(event["colorId"] == "5" for event in google_client.created)
 
 
 def test_sync_skips_when_signature_matches():
