@@ -8,11 +8,14 @@ from typing import Any, Callable
 from app.clients.football_data import FootballDataClient
 from app.clients.google_calendar import GoogleCalendarClient
 from app.config import Settings
+from app.data.brazil_projection_fixtures import build_brazil_projection_fixtures
 from app.models.fixture_models import FixtureScore, FixtureVenue, NormalizedFixture, Participant
 from app.repositories.event_mapping_repository import EventMappingRepository
 from app.services.formatter import (
     build_event_description,
     build_event_title,
+    build_projected_event_description,
+    build_projected_event_title,
 )
 from app.services.team_flags import resolve_team_presentation
 from app.services.timezone_utils import convert_timezone, parse_api_datetime
@@ -71,6 +74,7 @@ class SyncService:
             target="brazil",
             fixture_filter=self._is_brazil_fixture,
             color_id=self.settings.google_brazil_event_color_id,
+            extra_fixtures=build_brazil_projection_fixtures(self.settings.default_timezone),
         )
         return SyncResult(
             fixtures_read=main_result.fixtures_read,
@@ -89,6 +93,7 @@ class SyncService:
         target: str,
         fixture_filter: Callable[[dict[str, Any]], bool] | None = None,
         color_id: str = "",
+        extra_fixtures: list[NormalizedFixture] | None = None,
     ) -> SyncResult:
         result = SyncResult(target=target)
         ensured_calendar_id = self.google_client.ensure_calendar(calendar_id, calendar_name)
@@ -101,26 +106,37 @@ class SyncService:
         existing_map = self.mapping_repository.build_fixture_map(
             self.google_client.list_relevant_events(ensured_calendar_id)
         )
+        promoted_projection_ids: set[str] = set()
 
         for raw_fixture in filtered_fixtures:
             try:
                 fixture = self.normalize_fixture(raw_fixture)
-                signature = fixture.signature()
-                existing = existing_map.get(fixture.fixture_id)
-                event_body = self._build_event_body(fixture, signature, color_id=color_id)
-                if existing is None:
-                    self.google_client.create_event(ensured_calendar_id, event_body)
-                    result.events_created += 1
-                    continue
-                if self._event_matches(existing.raw_event, event_body, signature):
-                    result.events_skipped += 1
-                    continue
-                self.google_client.update_event(ensured_calendar_id, existing.event_id, event_body)
-                result.events_updated += 1
+                self._upsert_fixture(
+                    ensured_calendar_id,
+                    fixture,
+                    existing_map,
+                    color_id,
+                    result,
+                    projection_candidates=extra_fixtures or [],
+                    promoted_projection_ids=promoted_projection_ids,
+                )
             except Exception as exc:  # noqa: BLE001
                 fixture_id = raw_fixture.get("id", "unknown")
                 message = f"{target} fixture {fixture_id}: {exc}"
                 LOGGER.exception("Sync error", extra={"fixture_id": fixture_id, "target": target})
+                result.errors.append(message)
+
+        for fixture in extra_fixtures or []:
+            if fixture.fixture_id in promoted_projection_ids:
+                continue
+            try:
+                self._upsert_fixture(ensured_calendar_id, fixture, existing_map, color_id, result)
+                result.fixtures_read += 1
+            except Exception as exc:  # noqa: BLE001
+                message = f"{target} fixture {fixture.fixture_id}: {exc}"
+                LOGGER.exception(
+                    "Sync error", extra={"fixture_id": fixture.fixture_id, "target": target}
+                )
                 result.errors.append(message)
         LOGGER.info(
             "Sync completed",
@@ -134,6 +150,59 @@ class SyncService:
             },
         )
         return result
+
+    def _upsert_fixture(
+        self,
+        calendar_id: str,
+        fixture: NormalizedFixture,
+        existing_map: dict[str, Any],
+        color_id: str,
+        result: SyncResult,
+        projection_candidates: list[NormalizedFixture] | None = None,
+        promoted_projection_ids: set[str] | None = None,
+    ) -> None:
+        signature = fixture.signature()
+        existing = existing_map.get(fixture.fixture_id)
+        if existing is None:
+            projected_match = self._find_matching_projection(
+                fixture, existing_map, projection_candidates or []
+            )
+            if projected_match is not None:
+                existing = existing_map.pop(projected_match.fixture_id)
+                if promoted_projection_ids is not None:
+                    promoted_projection_ids.add(projected_match.fixture_id)
+        event_body = self._build_event_body(fixture, signature, color_id=color_id)
+        if existing is None:
+            created_event = self.google_client.create_event(calendar_id, event_body)
+            if created_event.get("id"):
+                existing_map.update(self.mapping_repository.build_fixture_map([created_event]))
+            result.events_created += 1
+            return
+        if self._event_matches(existing.raw_event, event_body, signature):
+            result.events_skipped += 1
+            return
+        updated_event = self.google_client.update_event(calendar_id, existing.event_id, event_body)
+        if updated_event.get("id"):
+            existing_map.update(self.mapping_repository.build_fixture_map([updated_event]))
+        result.events_updated += 1
+
+    @staticmethod
+    def _find_matching_projection(
+        fixture: NormalizedFixture,
+        existing_map: dict[str, Any],
+        projection_candidates: list[NormalizedFixture],
+    ) -> NormalizedFixture | None:
+        if "projection" in fixture.raw_payload:
+            return None
+        for candidate in projection_candidates:
+            if candidate.fixture_id not in existing_map:
+                continue
+            if (
+                candidate.round_name == fixture.round_name
+                and candidate.kickoff_local == fixture.kickoff_local
+            ):
+                return candidate
+        return None
 
     def normalize_fixture(self, raw_fixture: dict[str, Any]) -> NormalizedFixture:
         home = self._extract_participant(raw_fixture.get("homeTeam"))
@@ -172,9 +241,16 @@ class SyncService:
     def _build_event_body(
         self, fixture: NormalizedFixture, signature: str, color_id: str = ""
     ) -> dict[str, Any]:
+        is_projection = "projection" in fixture.raw_payload
         body = {
-            "summary": build_event_title(fixture),
-            "description": build_event_description(fixture),
+            "summary": (
+                build_projected_event_title(fixture) if is_projection else build_event_title(fixture)
+            ),
+            "description": (
+                build_projected_event_description(fixture)
+                if is_projection
+                else build_event_description(fixture)
+            ),
             "start": {
                 "dateTime": fixture.kickoff_local.isoformat(),
                 "timeZone": self.settings.default_timezone,

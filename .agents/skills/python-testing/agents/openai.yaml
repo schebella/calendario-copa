@@ -1,0 +1,7 @@
+interface:
+  display_name: "Python Testing"
+  short_description: "pytest, fixtures, mocks, parametrization, coverage"
+  brand_color: "#0A9EDC"
+  default_prompt: "Use $python-testing to design or review pytest coverage."
+policy:
+  allow_implicit_invocation: true

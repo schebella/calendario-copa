@@ -5,3 +5,4 @@ python-dotenv==1.1.1
 google-api-python-client==2.179.0
 google-auth==2.40.3
 pytest==8.4.1
+tzdata==2026.2

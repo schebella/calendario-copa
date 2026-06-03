@@ -46,3 +46,22 @@ def build_event_description(fixture: NormalizedFixture) -> str:
         f"Última atualização: {now}\n\n"
         "Desenvolvido por Matheus Schebella"
     )
+
+
+def build_projected_event_title(fixture: NormalizedFixture) -> str:
+    projection = fixture.raw_payload.get("projection", {})
+    scenario_label = projection.get("scenario_label", "Brasil")
+    return f"Possível Brasil: {fixture.round_name} ({scenario_label})"
+
+
+def build_projected_event_description(fixture: NormalizedFixture) -> str:
+    projection = fixture.raw_payload.get("projection", {})
+    scenario_label = projection.get("scenario_label", "Brasil")
+    return (
+        f"{fixture.round_name}\n\n"
+        f"Cenário: {scenario_label}\n"
+        "Evento provisório baseado na tabela publicada pelo G1.\n"
+        "Será atualizado quando o confronto oficial sair.\n\n"
+        f"Fonte: {fixture.source_link}\n\n"
+        "Desenvolvido por Matheus Schebella"
+    )

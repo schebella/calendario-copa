@@ -18,7 +18,9 @@ htmlcov/
 # IDE & Editor
 .cursor/
 .agent/
-.agents/
+.agents/*
+!.agents/skills/
+!.agents/skills/**
 .vscode/
 .idea/
 *.swp
