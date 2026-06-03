@@ -51,31 +51,43 @@ jobs:
         with:
           project_id: ${{ env.PROJECT_ID }}
 
+      - name: Resolve Google Cloud project
+        run: |
+          if [ -z "$PROJECT_ID" ]; then
+            PROJECT_ID="$(gcloud config get-value project)"
+            echo "PROJECT_ID=$PROJECT_ID" >> "$GITHUB_ENV"
+          fi
+          if [ -z "$PROJECT_ID" ]; then
+            echo "Configure GCP_PROJECT_ID in GitHub Secrets or set a project in the service account credentials." >&2
+            exit 1
+          fi
+          echo "Using Google Cloud project: $PROJECT_ID"
+
       - name: Configure Docker to use the gcloud CLI
         run: |
-          gcloud auth configure-docker ${{ env.REGISTRY_HOSTNAME }}
+          gcloud auth configure-docker "$REGISTRY_HOSTNAME"
 
       - name: Build Docker image
         run: |
-          docker build -t "${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}" \
-            -t "${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:latest" .
+          docker build -t "$REGISTRY_HOSTNAME/$PROJECT_ID/$SERVICE_NAME:${{ github.sha }}" \
+            -t "$REGISTRY_HOSTNAME/$PROJECT_ID/$SERVICE_NAME:latest" .
 
       - name: Push Docker image to Container Registry
         run: |
-          docker push "${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}"
-          docker push "${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:latest"
+          docker push "$REGISTRY_HOSTNAME/$PROJECT_ID/$SERVICE_NAME:${{ github.sha }}"
+          docker push "$REGISTRY_HOSTNAME/$PROJECT_ID/$SERVICE_NAME:latest"
 
       - name: Deploy to Cloud Run
         run: |
-          gcloud run deploy ${{ env.SERVICE_NAME }} \
-            --image "${{ env.REGISTRY_HOSTNAME }}/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}" \
-            --region ${{ env.REGION }} \
+          gcloud run deploy "$SERVICE_NAME" \
+            --image "$REGISTRY_HOSTNAME/$PROJECT_ID/$SERVICE_NAME:${{ github.sha }}" \
+            --region "$REGION" \
             --platform managed \
             --no-allow-unauthenticated \
             --quiet
 
       - name: Display Cloud Run URL
         run: |
-          gcloud run services describe ${{ env.SERVICE_NAME }} \
-            --region ${{ env.REGION }} \
+          gcloud run services describe "$SERVICE_NAME" \
+            --region "$REGION" \
             --format 'value(status.url)'
