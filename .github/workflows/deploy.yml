@@ -7,9 +7,12 @@ on:
 
 env:
   PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
   REGION: us-central1
   SERVICE_NAME: copa-sync
   REGISTRY_HOSTNAME: gcr.io
+  WIF_PROVIDER: ${{ secrets.WIF_PROVIDER }}
+  WIF_SERVICE_ACCOUNT: ${{ secrets.WIF_SERVICE_ACCOUNT }}
 
 jobs:
   setup-build-deploy:
@@ -24,11 +27,24 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Authenticate to Google Cloud
+      - name: Validate Google Cloud authentication secrets
+        if: env.GCP_SA_KEY == '' && (env.WIF_PROVIDER == '' || env.WIF_SERVICE_ACCOUNT == '')
+        run: |
+          echo "Configure either WIF_PROVIDER + WIF_SERVICE_ACCOUNT or GCP_SA_KEY in GitHub Secrets." >&2
+          exit 1
+
+      - name: Authenticate to Google Cloud with Workload Identity
+        if: env.WIF_PROVIDER != '' && env.WIF_SERVICE_ACCOUNT != ''
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
-          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to Google Cloud with service account key
+        if: env.GCP_SA_KEY != '' && (env.WIF_PROVIDER == '' || env.WIF_SERVICE_ACCOUNT == '')
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ env.GCP_SA_KEY }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
