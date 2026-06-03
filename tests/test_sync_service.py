@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from app.data.brazil_projection_fixtures import build_brazil_projection_fixtures
 from app.models.fixture_models import FixtureScore, FixtureVenue, NormalizedFixture, Participant
 from app.repositories.event_mapping_repository import EventMappingRepository
 from app.services.sync_service import SyncService
@@ -74,11 +75,12 @@ def test_sync_creates_when_event_does_not_exist():
     google_client = FakeGoogleClient()
     service = SyncService(FakeSettings(), FakeApiClient([_raw_fixture()]), google_client, EventMappingRepository())
     result = service.sync()
-    assert result.events_created == 2
+    assert result.events_created == 11
     assert result.events_updated == 0
     assert result.events_skipped == 0
     assert google_client.created[0]["colorId"] == "8"
     assert google_client.created[1]["colorId"] == "5"
+    assert google_client.created[2]["summary"] == "Possível Brasil: 16 Avos (Brasil em 1º do grupo)"
 
 
 def test_sync_skips_when_signature_matches():
@@ -98,7 +100,7 @@ def test_sync_skips_when_signature_matches():
     google_client = FakeGoogleClient(existing_events=[existing_event])
     service = SyncService(FakeSettings(), FakeApiClient([_raw_fixture()]), google_client, EventMappingRepository())
     result = service.sync()
-    assert result.events_created == 0
+    assert result.events_created == 9
     assert result.events_updated == 1
     assert result.events_skipped == 1
 
@@ -116,7 +118,7 @@ def test_sync_updates_when_signature_changes():
         EventMappingRepository(),
     )
     result = service.sync()
-    assert result.events_created == 0
+    assert result.events_created == 9
     assert result.events_updated == 2
     assert result.events_skipped == 0
 
@@ -150,8 +152,8 @@ def test_brazil_calendar_ignores_undefined_knockout_fixture():
     google_client = FakeGoogleClient()
     service = SyncService(FakeSettings(), FakeApiClient([fixture]), google_client, EventMappingRepository())
     result = service.sync()
-    assert result.events_created == 1
-    assert len(google_client.created) == 1
+    assert result.events_created == 10
+    assert len(google_client.created) == 10
 
 
 def test_brazil_calendar_accepts_brazil_name_from_api():
@@ -160,4 +162,55 @@ def test_brazil_calendar_accepts_brazil_name_from_api():
     google_client = FakeGoogleClient()
     service = SyncService(FakeSettings(), FakeApiClient([fixture]), google_client, EventMappingRepository())
     result = service.sync()
-    assert result.events_created == 2
+    assert result.events_created == 11
+
+
+def test_brazil_real_fixture_replaces_matching_projection_event():
+    real_fixture = _raw_fixture()
+    real_fixture["id"] = 456
+    real_fixture["utcDate"] = "2026-07-05T20:00:00Z"
+    real_fixture["stage"] = "LAST_16"
+    real_fixture["group"] = None
+    real_fixture["venue"] = "MetLife Stadium"
+    real_fixture["awayTeam"] = {"name": "Sweden", "shortName": "Sweden", "tla": "SWE"}
+
+    service = SyncService(FakeSettings(), FakeApiClient([]), FakeGoogleClient(), EventMappingRepository())
+    projected_fixture = next(
+        fixture
+        for fixture in build_brazil_projection_fixtures(FakeSettings.default_timezone)
+        if fixture.fixture_id == "brazil-projection-first-last-16"
+    )
+    projected_body = service._build_event_body(projected_fixture, projected_fixture.signature(), "5")
+    projected_event = {
+        **projected_body,
+        "id": "projection-event-1",
+    }
+    google_client = FakeGoogleClient(existing_events=[projected_event])
+
+    service = SyncService(
+        FakeSettings(),
+        FakeApiClient([real_fixture]),
+        google_client,
+        EventMappingRepository(),
+    )
+    result = service.sync()
+
+    assert result.events_created == 9
+    assert result.events_updated == 1
+    assert google_client.updated[0][0] == "projection-event-1"
+    updated_body = google_client.updated[0][1]
+    assert updated_body["summary"] == "Oitavas de Final: Brasil 🇧🇷 x Suécia 🇸🇪"
+    assert updated_body["extendedProperties"]["private"]["fixture_id"] == "456"
+    created_fixture_ids = {
+        event["extendedProperties"]["private"]["fixture_id"] for event in google_client.created
+    }
+    assert "brazil-projection-first-last-16" not in created_fixture_ids
+
+
+def test_brazil_projection_fixtures_include_single_final():
+    fixtures = build_brazil_projection_fixtures(FakeSettings.default_timezone)
+    assert len(fixtures) == 9
+    final_fixtures = [fixture for fixture in fixtures if fixture.round_name == "Final"]
+    assert len(final_fixtures) == 1
+    assert final_fixtures[0].fixture_id == "brazil-projection-final"
+    assert final_fixtures[0].kickoff_local.isoformat() == "2026-07-19T16:00:00-03:00"

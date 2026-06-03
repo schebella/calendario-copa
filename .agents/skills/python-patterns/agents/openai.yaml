@@ -1,0 +1,7 @@
+interface:
+  display_name: "Python Patterns"
+  short_description: "Python idioms, typing, and maintainability"
+  brand_color: "#3776AB"
+  default_prompt: "Use $python-patterns to guide Python implementation or review."
+policy:
+  allow_implicit_invocation: true
